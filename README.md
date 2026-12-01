@@ -11,6 +11,11 @@ value below 1 a decrease. The dimensions are combined with a weighted geometric
 mean, and the composite can be taken apart again into dimensions, species and
 traits.
 
+## Read the tutorials online
+
+- [Step by step: a simulated example](https://wildmon-ai.github.io/biodiversity-outcomes-index/analysis/01_simulation_tutorial.html)
+- [With field data: the Thailand case study](https://wildmon-ai.github.io/biodiversity-outcomes-index/analysis/02_thailand_case_study.html)
+
 ## Contents
 
 | Path | What it is |
@@ -20,6 +25,7 @@ traits.
 | `R/boi_functions.R` | General functions used by the case-study notebook: reading and checking inputs, the index for each dimension type, uncertainty, log shares, group contrasts and figures. |
 | `data/thailand/` | Small input files for the case study (see `data/README.md`). |
 | `scripts/` | `install_packages.R` and `download_data.R` (posterior draws from Zenodo). |
+| `docs/` | Rendered, self-contained pages of both notebooks, published with GitHub Pages. |
 
 ## Running the analysis
 
@@ -39,7 +45,8 @@ quarto render analysis/02_thailand_case_study.qmd
 ```
 
 Paths in the notebooks are relative to the repository root. Figures, tables and
-cached results are written to `outputs/`. The simulation refits several
+cached results are written to `outputs/`, and the rendered pages to `docs/`,
+which is published with GitHub Pages. The simulation refits several
 thousand occupancy models in its bootstrap and takes a while on the first run;
 later runs load the cached results.
 

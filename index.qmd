@@ -1,0 +1,19 @@
+---
+title: "The Biodiversity Outcomes Index"
+subtitle: "Accompanying code and tutorials"
+---
+
+Code accompanying Ahumada, J. A. et al. (2026). The Biodiversity Outcomes
+Index: combining complementary dimensions of biodiversity into one
+interpretable, decomposable metric. *EcoEvoRxiv*, preprint. DOI pending.
+
+- [The Biodiversity Outcomes Index, step by step](analysis/01_simulation_tutorial.html):
+  a simulated example, from detection histories to a decomposable composite
+  index.
+- [The Biodiversity Outcomes Index with field data](analysis/02_thailand_case_study.html):
+  the rubber agroforestry case study in southern Thailand, set up so it can be
+  run on other data.
+
+Source code: [GitHub repository](https://github.com/wildmon-ai/biodiversity-outcomes-index).
+
+Code: MIT License. Text and figures: CC BY 4.0.

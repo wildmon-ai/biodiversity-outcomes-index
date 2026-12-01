@@ -1,3 +1,8 @@
 project:
   type: default
   execute-dir: project
+  output-dir: docs
+
+format:
+  html:
+    embed-resources: true
