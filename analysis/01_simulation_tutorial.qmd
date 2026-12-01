@@ -1,0 +1,1299 @@
+---
+title: "The Biodiversity Outcomes Index, step by step"
+subtitle: "A simulated example, from detection histories to a decomposable composite index"
+lightbox: true
+toc: true
+format:
+  html:
+    code-fold: true
+    code-block-bg: true
+    code-block-border-left: "#31BAE9"
+execute:
+  freeze: auto
+---
+
+::: {.callout-note appearance="simple"}
+**Accompanying code to the paper.** Ahumada, J. A., Andrade Núñez, M. J., Bicudo, T., Lizcano, D., Ribeiro Jr, J., Commons, M. B., Tongkaemkaew, U., Smith, L., Luther, D. & Campos-Cerqueira, M. (2026). The Biodiversity Outcomes Index: a decomposable composite of complementary biodiversity indicators for monitoring conservation outcomes. *EcoEvoRxiv*, preprint. DOI pending.
+
+**License.** Code: [MIT License](https://opensource.org/licenses/MIT). Text and figures: [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/).
+:::
+
+# Overview
+
+The Biodiversity Outcomes Index (BOI) combines several complementary
+dimensions of biodiversity into one number. Each dimension is expressed as a
+ratio to a reference (here, the first survey period), so a value above 1 is an
+increase relative to the reference and a value below 1 is a decrease. The
+dimension ratios are combined with a weighted geometric mean, and the
+composite can be taken apart again into its dimensions, species and traits.
+
+This tutorial builds the index end to end on simulated data, so every step
+can be checked against a known starting point. It uses three dimensions:
+
+- **Taxonomic diversity (TD):** the geometric mean of species' occupancy
+  ratios. Occupancy is estimated with models that account for imperfect
+  detection, and is used as a proxy for abundance.
+- **Functional diversity (FD):** functional divergence (FDiv) of the
+  community in trait space, with species weighted by their occupancy.
+- **Structural diversity (SD):** the diversity of the vertical foliage
+  profile, expressed as a Hill number.
+
+The steps are:
+
+1. Simulate a community of 12 mammals surveyed by camera traps at 60 sites
+   over 5 years, with species declining, stable or increasing.
+2. Simulate detection histories and fit an occupancy model to each species
+   and year.
+3. Define functional traits and a simulated vegetation structure.
+4. Calculate TD, FD, SD and the BOI for each year, and split the BOI into the
+   share contributed by each dimension.
+5. Estimate uncertainty with a site-level bootstrap.
+6. Disaggregate the indices back into species and traits.
+
+A single simulated dataset shows how the index behaves along a specified
+trajectory. It does not, on its own, establish bias or interval coverage;
+that would require repeating the simulation many times.
+
+---
+
+# Setup
+
+The packages below are installed if missing and then loaded.
+
+```{r packages}
+library(fundiversity)
+
+required_pkgs <- c("unmarked", "tidyverse", "ggplot2", "patchwork",
+                   "knitr", "kableExtra", "digest", "ggrepel")
+  for (pkg in required_pkgs) {
+  if (!requireNamespace(pkg, quietly = TRUE)) {
+    install.packages(pkg, repos = "https://cloud.r-project.org")
+  }
+  library(pkg, character.only = TRUE, warn.conflicts = FALSE, quietly = TRUE)
+  }
+```
+
+Two steps are slow: fitting the occupancy models and the bootstrap. Their
+results are saved in `outputs/simulation/cache/` and reloaded on later runs,
+unless their inputs change. Delete that folder to force a full recomputation.
+Figures and tables are written to `outputs/simulation/`.
+
+```{r cache_setup}
+out_dir   <- "outputs/simulation"
+fig_dir   <- file.path(out_dir, "figures")
+cache_dir <- file.path(out_dir, "cache")
+for (d in c(fig_dir, cache_dir)) if (!dir.exists(d)) dir.create(d, recursive = TRUE)
+
+# Change this label to force the cached steps to rerun after editing their code.
+cache_version <- "v5"
+
+run_cached <- function(cache_name, key_object, expr) {
+  cache_file  <- file.path(cache_dir, paste0(cache_name, ".rds"))
+  current_key <- digest(list(cache_version, key_object))
+
+  if (file.exists(cache_file)) {
+    cached <- readRDS(cache_file)
+    if (identical(cached$key, current_key)) {
+      cat(sprintf("[cache] %s: inputs unchanged -- loading cached result.\n", cache_name))
+      return(cached$value)
+    }
+    cat(sprintf("[cache] %s: inputs changed -- recomputing.\n", cache_name))
+  } else {
+    cat(sprintf("[cache] %s: no cache found -- computing.\n", cache_name))
+  }
+
+  value <- expr
+  saveRDS(list(key = current_key, value = value), cache_file)
+  value
+}
+```
+
+---
+
+# 1. Design the simulated community
+
+## 1.1 Survey design
+
+The community has **12 tropical mammals** surveyed at **M = 60 camera
+stations**, each visited on **J = 10 occasions** per year, for **T = 5
+years**. These numbers keep the whole pipeline fast enough to run on a
+laptop.
+
+With J of 6 or fewer, `unmarked` can fail to estimate the model for rare,
+declining species (Hessian errors, or occupancy estimated at 1 with very
+large standard errors).
+
+```{r design_constants}
+set.seed(567)
+
+M  <- 60             # camera stations (sites)
+J  <- 10               # survey occasions per period (days)
+T  <- 5               # number of annual survey periods
+
+species_names <- c(
+  "Panthera_onca",        # Jaguar: rare, declining
+  "Puma_concolor",        # Puma: uncommon, slightly declining
+  "Tapirus_terrestris",   # Tapir: medium, declining
+  "Pecari_tajacu",        # Collared peccary: common, stable
+  "Tayassu_pecari",       # White-lipped peccary: common, declining
+  "Mazama_americana",     # Brocket deer: common, stable
+  "Dasyprocta_punctata",  # Agouti: common, increasing
+  "Nasua_nasua",          # Coati: common, increasing
+  "Eira_barbara",         # Tayra: uncommon, stable
+  "Leopardus_pardalis",   # Ocelot: uncommon, declining
+  "Cuniculus_paca",       # Paca: common, stable
+  "Didelphis_marsupialis" # Opossum: very common, increasing
+)
+n_sp <- length(species_names)
+```
+
+## 1.2 Species parameters
+
+Each species is described by three numbers on the logit scale: its
+**baseline occupancy** ($\psi_0$), a **yearly trend** in occupancy
+($\beta_{trend}$, added to the logit of occupancy once per year), and its
+**detection probability** ($p_0$). Together they produce a mix of rare and
+common species that decline, stay stable or increase.
+
+```{r species_params}
+# Each row: c(logit_psi0, beta_trend, logit_p0)
+# logit(0.5) = 0, logit(0.3) ≈ -0.85, logit(0.7) ≈ 0.85
+sp_params <- rbind(#      psi_0,  trend,
+  Panthera_onca        = c(-1.50, -0.30, -1.50),#  0.50),  # rare, declining
+  Puma_concolor        = c(-1.00, -0.20, -1.20),#  0.40),  # slightly declining
+  Tapirus_terrestris   = c(-0.50, -0.15, -0.80),#  0.35),
+  Pecari_tajacu        = c( 0.50,  0.00, -0.20),#  0.20),  # stable
+  Tayassu_pecari       = c( 0.30, -0.25, -0.30),#  0.25),
+  Mazama_americana     = c( 0.40,  0.00, -0.40),#  0.30),
+  Dasyprocta_punctata  = c( 0.60,  0.15, -0.10),#  0.10),  # increasing
+  Nasua_nasua          = c( 0.70,  0.20,  0.00),#  0.05),
+  Eira_barbara         = c(-0.30,  0.00, -0.60),#  0.30),
+  Leopardus_pardalis   = c(-0.80, -0.20, -1.00),#  0.45),
+  Cuniculus_paca       = c( 0.50,  0.00, -0.20),#  0.20),
+  Didelphis_marsupialis= c( 1.00,  0.25,  0.30) #  0.00)
+)
+colnames(sp_params) <- c("logit_psi0", "beta_trend", "logit_p0")#, "beta_x")
+
+# Common names, used to label species in the figures.
+species_common_names <- c(
+  Panthera_onca         = "Jaguar",
+  Puma_concolor         = "Puma",
+  Tapirus_terrestris    = "Lowland Tapir",
+  Pecari_tajacu         = "Collared Peccary",
+  Tayassu_pecari        = "White-lipped Peccary",
+  Mazama_americana      = "Red Brocket",
+  Dasyprocta_punctata   = "Central American Agouti",
+  Nasua_nasua           = "South American Coati",
+  Eira_barbara          = "Tayra",
+  Leopardus_pardalis    = "Ocelot",
+  Cuniculus_paca        = "Lowland Paca",
+  Didelphis_marsupialis = "Common Opossum"
+)
+
+suppressWarnings(
+  kable(round(sp_params, 2),
+        caption = paste("True species parameters (logit scale).",
+                        "beta_trend is the per-period shift in logit(psi).")) %>%
+    kable_styling(bootstrap_options = c("striped", "hover", "condensed"))
+)
+```
+
+---
+
+# 2. Simulate detection histories and fit occupancy models
+
+A camera trap can miss a species that is present. If we used the raw
+proportion of sites where a species was photographed, a species that was
+present but missed would look the same as one that was absent. Occupancy
+models separate the two processes: whether the species is at a site
+(occupancy, $\psi$) and whether it is recorded when present (detection, $p$).
+
+For each species and year, `unmarked::simulate()` generates a detection
+history (a sites × occasions matrix of 0s and 1s) in three steps:
+
+1. Compute occupancy $\psi$ from the species' parameters for that year.
+2. Draw whether each site is occupied: $z_i \sim \text{Bernoulli}(\psi)$.
+3. For occupied sites, draw a detection on each occasion:
+   $y_{ij} \sim \text{Bernoulli}(z_i \cdot p)$.
+
+We then fit a single-season occupancy model (`occu()`) to that history and
+keep the estimated occupancy ($\hat{\psi}$). The occupancy intercept is
+shifted by $\beta_{trend}$ each year to create the trend. This gives
+12 species × 5 years = 60 simulated histories and fitted models.
+
+```{r simulate_detections, warning=FALSE, message=FALSE}
+sim_results <- run_cached(
+  "simulate_detections",
+  key_object = list(M = M, J = J, T = T, sp_params = sp_params,
+                     species_names = species_names),
+  expr = {
+
+    # Site covariate kept for the data structure; the fitted models do not use it.
+    x_cov <- rnorm(M)   # site-level habitat covariate
+
+    # Storage: occ_matrix[sp, t] = model-estimated psi for species sp at period t
+    occ_matrix  <- matrix(NA_real_, n_sp, T,
+                          dimnames = list(species_names, paste0("t", 1:T)))
+
+    occ_se      <- matrix(NA_real_, n_sp, T,
+                          dimnames = list(species_names, paste0("t", 1:T)))
+
+    # Detection histories are kept for the site-level bootstrap
+    det_histories <- vector("list", n_sp)
+    names(det_histories) <- species_names
+
+    # Empty unmarkedFrame used as a template by simulate()
+    y_empty <- matrix(NA_integer_, M, J)
+    umf_template <- unmarkedFrameOccu(
+      y       = y_empty,
+      siteCovs = data.frame(x = x_cov)
+    )
+
+    cat("Simulating and fitting occupancy models...\n")
+    cat(sprintf("  %d species × %d periods = %d models\n\n", n_sp, T, n_sp * T))
+
+    for (sp in 1:n_sp) {
+      sp_name  <- species_names[sp]
+      psi0     <- sp_params[sp, "logit_psi0"]
+      b_trend  <- sp_params[sp, "beta_trend"]
+      p0       <- sp_params[sp, "logit_p0"]
+
+      det_histories[[sp_name]] <- vector("list", T)
+
+      for (tp in 1:T) {
+
+        # Occupancy intercept shifts each year by the trend coefficient
+        psi_intercept_t <- psi0 + b_trend * (tp - 1)
+
+        # Step 1: simulate a detection history
+        sim_data <- suppressWarnings(simulate(
+          object  = umf_template,
+          model   = occu,
+          formula = ~1 ~ 1, # x,
+          coefs   = list(state = c(psi_intercept_t),#bx), # habitat effect removed
+                         det   = c(p0))
+        ))
+        umf_sim <- sim_data[[1]]
+
+        det_histories[[sp_name]][[tp]] <- umf_sim
+
+        # Step 2: fit the occupancy model (intercept-only for occupancy and detection)
+        fit <- suppressWarnings(
+          occu(formula = ~1 ~ 1, #x, # habitat effect removed
+               data = umf_sim)
+        )
+
+        # Step 3: extract estimated occupancy
+        psi_pred <- predict(fit, type = "state")
+        occ_matrix[sp, tp] <- mean(psi_pred$Predicted)
+        occ_se[sp, tp]     <- mean(psi_pred$SE)
+      }
+
+    }
+
+    # Keep estimates strictly between 0 and 1 so that log ratios are defined.
+    occ_matrix[occ_matrix <= 1e-4] <- 1e-4
+    occ_matrix[occ_matrix == 1] <- 1 - 1e-6
+
+    list(occ_matrix = occ_matrix, occ_se = occ_se, det_histories = det_histories,
+         umf_template = umf_template, x_cov = x_cov)
+  }
+)
+
+occ_matrix    <- sim_results$occ_matrix
+occ_se        <- sim_results$occ_se
+det_histories <- sim_results$det_histories
+umf_template  <- sim_results$umf_template
+x_cov         <- sim_results$x_cov
+```
+
+## 2.1 Estimated occupancy
+
+The table and heatmap show $\hat{\psi}$ for every species and year.
+
+```{r occ_summary}
+suppressWarnings(
+  kable(round(occ_matrix, 3),
+        caption = paste("Model-estimated mean occupancy (psi-hat) per species and period.",
+                        "Estimates account for imperfect detection.")) %>%
+    kable_styling(bootstrap_options = c("striped", "hover", "condensed"))
+)
+```
+
+```{r heatmap, fig.height=6}
+occ_df <- as.data.frame(occ_matrix) %>%
+  rownames_to_column("species") %>%
+  pivot_longer(-species, names_to = "period", values_to = "occupancy") %>%
+  mutate(period  = factor(period, levels = paste0("t", 1:T)),
+         species = gsub("_", " ", species))
+
+ggplot(occ_df, aes(x = period, y = species, fill = occupancy)) +
+  geom_tile(colour = "white", linewidth = 0.5) +
+  scale_fill_gradient2(low = "#d73027", mid = "#ffffbf", high = "#1a9850",
+                       midpoint = 0.5, limits = c(0, 1),
+                       name = expression(hat(psi))) +
+  labs(title = expression("Model-estimated occupancy"~(hat(psi))~"per species and period"),
+       subtitle = "Accounting for imperfect camera-trap detection",
+       x = "Period", y = NULL) +
+  theme_minimal(base_size = 11) +
+  theme(axis.text.y = element_text(face = "italic"))
+```
+
+## 2.2 Check the fitted models against the true values
+
+Because the data are simulated, we know the true occupancy of every species
+in every year. Comparing it with $\hat{\psi}$ shows how closely the fitted
+models follow the values used to generate the data. Points on the dashed line
+match exactly.
+
+```{r validation_plot}
+logistic <- function(x) 1 / (1 + exp(-x))
+
+true_psi <- matrix(NA_real_, n_sp, T, dimnames = list(species_names, paste0("t", 1:T)))
+for (sp in 1:n_sp) {
+  for (tp in 1:T) {
+    logit_psi_t <- sp_params[sp, "logit_psi0"] + sp_params[sp, "beta_trend"] * (tp - 1)
+    true_psi[sp, tp] <- logistic(logit_psi_t)
+  }
+}
+
+val_df <- data.frame(
+  true_psi  = as.vector(true_psi),
+  est_psi   = as.vector(occ_matrix),
+  period    = rep(paste0("t", 1:T), each = n_sp)
+)
+
+ggplot(val_df, aes(x = true_psi, y = est_psi, colour = period)) +
+  geom_abline(slope = 1, intercept = 0, linetype = "dashed", colour = "grey40") +
+  geom_point(alpha = 0.7, size = 2.5) +
+  scale_colour_brewer(palette = "Set1", name = "Period") +
+  labs(title = "True vs model-estimated occupancy",
+       subtitle = "Points on the dashed line = perfect recovery of true parameter",
+       x = expression("True mean"~psi), y = expression("Estimated"~hat(psi))) +
+  theme_minimal(base_size = 12)
+```
+
+---
+
+# 3. Functional traits
+
+Functional diversity needs trait values for each species. We use two
+continuous traits, body mass and home range, taken from the PanTHERIA
+database of mammal traits (Jones et al. 2009). For other groups the traits
+would come from the corresponding trait database, for example AVONET for
+birds (Tobias et al. 2022), as in the Thailand case study. The traits are standardized (mean 0, standard
+deviation 1) so that both carry equal weight in trait-space distances.
+
+```{r traits}
+trait_df <- data.frame(
+  species          = species_names,
+  body_mass_kg     = c(60,  55, 200, 25, 35, 30,  2,  4,  4,  8,  8, 1.5),
+  home_range_km2   = c(100, 60,  10,  2,  8,  3, 0.2, 1,  3, 15, 0.5, 0.3)
+)
+
+# Standardize so both traits weigh equally in the distance calculations
+trait_scaled <- trait_df %>%
+  column_to_rownames("species") %>%
+  scale() %>%
+  as.data.frame()
+
+suppressWarnings(
+  kable(round(trait_scaled, 2),
+        caption = "Scaled functional traits") %>%
+    kable_styling(bootstrap_options = c("striped", "hover", "condensed"))
+)
+```
+
+---
+
+# 4. Vegetation structure
+
+Structural diversity is based on how foliage is spread across five height
+layers (0–5 m up to above 30 m). Each of the 60 camera stations gets its own
+foliage profile, so the bootstrap in Section 7 can resample structure and
+occupancy from the same sites.
+
+Two parameters control the simulation:
+
+- `foliage_trend` sets how far the average profile moves, by the last year,
+  from an intact, layered canopy toward a degraded state in which the
+  understory and midstory are cleared. 0 means no change; 1 means the profile
+  reaches the degraded state by year 5.
+- `foliage_conc` sets how much sites vary around the yearly average. Larger
+  values give less variation.
+
+```{r structural_data}
+#| warning: false
+set.seed(11)   # separate seed for the structural simulation
+
+# Five foliage height layers; proportions sum to 1 per site and period
+height_layers <- c("0-5m", "5-10m", "10-20m", "20-30m", ">30m")
+n_layers <- length(height_layers)
+
+# Baseline (t1) mean proportions: intact canopy
+foliage_mean_t1 <- c("0-5m" = 0.10, "5-10m" = 0.15, "10-20m" = 0.35,
+                     "20-30m" = 0.25, ">30m" = 0.15)
+
+# Degraded end state: understory and midstory cleared, canopy kept
+foliage_end_state <- c("0-5m" = 0.03, "5-10m" = 0.02, "10-20m" = 0.03,
+                       "20-30m" = 0.42, ">30m" = 0.50)
+
+# Fraction of the baseline-to-end-state change reached by the last period
+foliage_trend <- 1.0
+
+# Site-to-site variation around the period mean (larger = less variation)
+foliage_conc <- 40
+
+# Period-level mean proportions, interpolated along the trend
+foliage_mean_by_period <- matrix(NA_real_, T, n_layers,
+                                 dimnames = list(paste0("t", 1:T), height_layers))
+for (tp in 1:T) {
+  frac <- foliage_trend * (tp - 1) / (T - 1)
+  mix  <- (1 - frac) * foliage_mean_t1 + frac * foliage_end_state
+  foliage_mean_by_period[tp, ] <- mix / sum(mix)
+}
+
+# Site-level profiles for the same M camera stations used for occupancy
+foliage_site_array <- array(NA_real_, dim = c(M, n_layers, T),
+                            dimnames = list(paste0("site", 1:M),
+                                            height_layers, paste0("t", 1:T)))
+
+for (tp in 1:T) {
+  mean_p <- foliage_mean_by_period[tp, ]
+  for (m in 1:M) {
+    draw <- rgamma(n_layers, shape = mean_p * foliage_conc)
+    foliage_site_array[m, , tp] <- draw / sum(draw)
+  }
+}
+
+# Average profile across sites: rows = periods, columns = height layers
+foliage_matrix <- t(apply(foliage_site_array, c(2, 3), mean))
+dimnames(foliage_matrix) <- list(paste0("t", 1:T), height_layers)
+
+suppressWarnings(
+  kable(round(foliage_matrix, 3),
+        caption = paste("Mean foliage height layer proportions per survey period,",
+                        "averaged across the", M, "simulated camera stations.")) %>%
+    kable_styling(bootstrap_options = c("striped", "hover", "condensed"))
+)
+```
+
+---
+
+# 5. The index functions
+
+Each dimension is a function $\Phi_k$ of the data, and its index is the ratio
+of that function at time $t$ to its value at the reference (year 1). Each
+index therefore equals 1 at the reference.
+
+## 5.1 Taxonomic diversity (TD)
+
+TD is the geometric mean, across species, of each species' occupancy at
+time $t$ divided by its occupancy at the reference:
+
+$$TD_t = \exp\!\left(\frac{1}{n}\sum_{i=1}^{n} \ln\frac{\hat{\psi}_{i,t}}{\hat{\psi}_{i,1}}\right)$$
+
+Both the direction and the size of each species' change matter: a few large
+increases can be offset by many small decreases.
+
+```{r td_function}
+#' @param psi_t  Numeric vector: estimated occupancy at time t  (length n_sp)
+#' @param psi_1  Numeric vector: estimated occupancy at baseline (length n_sp)
+#' @return Scalar TD value (1 = no change from the reference)
+
+calc_TD <- function(psi_t, psi_1) {
+  psi_t[psi_t <= 1e-6] <- 1e-6 # protection against zeros
+  psi_1[psi_1 <= 1e-6] <- 1e-6 # protection against zeros
+  exp(mean(log(psi_t / psi_1)))
+}
+```
+
+## 5.2 Functional diversity (FD)
+
+FD uses functional divergence (FDiv; Villéger et al. 2008), which describes
+how occupancy is distributed across the trait space occupied by the
+community. Take the convex hull of all species in trait space and its center.
+FDiv is low when the species with the highest occupancy sit near that center,
+and high when they sit toward the edges of the hull. A higher FDiv does not by
+itself mean greater functional richness or more ecosystem functioning.
+
+FDiv is calculated with `fd_fdiv()` from the **fundiversity** package
+(Grenié & Gruson 2023), using occupancy as the species weights. The FD index
+is FDiv at time $t$ divided by FDiv at the reference.
+
+```{r fd_function}
+#' @param trait_mat  Data frame of scaled traits (rows = species, must share
+#'                   row names with the names of psi_t / psi_1)
+#' @param psi_t      Named numeric vector: occupancy weights at time t
+#' @param psi_1      Named numeric vector: occupancy weights at baseline
+#' @return Scalar FD value (1 at baseline): FDiv at time t / FDiv at baseline
+
+calc_FD <- function(trait_mat, psi_t, psi_1) {
+
+  # fd_fdiv() expects a site-by-species matrix; time t and the baseline are
+  # treated as two pseudo-sites, with occupancy as the species weights.
+  sp_com <- rbind(t = psi_t, baseline = psi_1)
+  colnames(sp_com) <- rownames(trait_mat)
+
+  sp_com[sp_com <= 1e-6] <- 1e-6 #protection against zeros, the same way calc_TD() does
+
+  fdiv_out <- suppressWarnings(fd_fdiv(traits = trait_mat, sp_com = sp_com))
+
+  fdiv_t <- fdiv_out$FDiv[fdiv_out$site == "t"]
+  fdiv_1 <- fdiv_out$FDiv[fdiv_out$site == "baseline"]
+
+  # Normalise so FD = 1 at baseline, consistent with TD and SD
+  fdiv_t / fdiv_1
+}
+```
+
+## 5.3 Structural diversity (SD)
+
+Let $H'_t = -\sum_{l=1}^{L} f_{l,t}\ln f_{l,t}$ be the Shannon entropy of the
+foliage profile at time $t$, where $f_{l,t}$ is the proportion of foliage in
+layer $l$. Its exponential, $\exp(H')$, is a Hill number of order 1: the
+effective number of foliage layers. The ratio of two Hill numbers is the
+exponential of the difference in entropies:
+
+$$SD_t = \exp\!\left(H'_t - H'_1\right)$$
+
+```{r sd_function}
+#' @param foliage_t  Proportions per height layer at time t
+#' @param foliage_1  Proportions at baseline
+#' @return Scalar SD value (1 at baseline)
+
+FHD <- function(p) { p <- p[p > 0]; -sum(p * log(p)) }
+calc_SD <- function(foliage_t, foliage_1) {
+  exp(FHD(foliage_t) - FHD(foliage_1))
+}
+```
+
+## 5.4 The composite index (BOI)
+
+The BOI is the weighted geometric mean of the three dimension indices. Here
+the weights are equal (1/3 each):
+
+$$BOI_t = \exp\!\left(\frac{\ln TD_t + \ln FD_t + \ln SD_t}{3}\right)$$
+
+A BOI of 1.15 means the composite of the selected dimensions is 15% higher
+than at the reference. It does not mean that biodiversity as a whole rose by
+15%. A 15% change in occupancy is not ecologically equivalent to a 15% change
+in foliage structure, and a decrease in one dimension can be offset by
+increases in others: with equal weights, ratios of 0.5, 2 and 2 give a BOI of
+about 1.26. For this reason the BOI is always reported together with its
+components.
+
+```{r BOI_function}
+#' @param TD, FD, SD  Component index values (all must be > 0)
+#' @return Scalar BOI value (> 1 = increase, < 1 = decrease relative to the reference)
+
+calc_BOI <- function(TD, FD, SD) {
+  if (any(c(TD, FD, SD) <= 0)) { warning("Non-positive component; BOI = NA"); return(NA_real_) }
+  exp((log(TD) + log(FD) + log(SD)) / 3)
+}
+```
+
+---
+
+# 6. Calculate the indices
+
+Each index is calculated for every year, with year 1 as the reference.
+
+```{r compute_indices}
+baseline_psi     <- occ_matrix[, 1]
+baseline_foliage <- foliage_matrix[1, ]
+
+results <- data.frame(period = 1:T, TD = NA, FD = NA, SD = NA, BOI = NA)
+
+for (tp in 1:T) {
+  psi_t     <- occ_matrix[, tp]
+  foliage_t <- foliage_matrix[tp, ]
+
+  td  <- calc_TD(psi_t, baseline_psi)
+  fd  <- calc_FD(trait_scaled, psi_t, baseline_psi)
+  sd  <- calc_SD(foliage_t, baseline_foliage)
+
+  results[tp, c("TD", "FD", "SD", "BOI")] <- c(td, fd, sd, calc_BOI(td, fd, sd))
+}
+
+suppressWarnings(
+  kable(round(results, 4),
+        caption = "Observed biodiversity indices (t1 = 1.0 baseline)") %>%
+    kable_styling(bootstrap_options = c("striped", "hover", "condensed"))
+)
+```
+
+## 6.1 How much each dimension contributes
+
+On the log scale the BOI is additive, so the change in the composite can be
+split among the dimensions. For dimension $k$ with weight $w_k$, its
+contribution is $a_k = w_k \ln B_k$, and the $a_k$ sum to $\ln BOI$. Its log
+share is $s_k = a_k / \ln BOI$. Multiplying a share by $100\,(BOI - 1)$
+expresses it in percentage points of the total change.
+
+A share is negative when a dimension moves against the composite, and can
+exceed 100% when dimensions offset one another. Shares are undefined at the
+reference, where $BOI = 1$. They describe how the composite is built and are
+not estimates of causal effects.
+
+```{r log_shares}
+log_shares <- results %>%
+  filter(period > 1) %>%
+  mutate(across(c(TD, FD, SD), ~ (log(.x) / 3) / log(BOI), .names = "share_{.col}")) %>%
+  mutate(pp_TD = 100 * (BOI - 1) * share_TD,
+         pp_FD = 100 * (BOI - 1) * share_FD,
+         pp_SD = 100 * (BOI - 1) * share_SD) %>%
+  select(period, BOI, starts_with("share_"), starts_with("pp_"))
+
+suppressWarnings(
+  kable(log_shares %>%
+          mutate(across(starts_with("share_"), ~ round(100 * .x, 1)),
+                 across(starts_with("pp_"), ~ round(.x, 1)),
+                 BOI = round(BOI, 3)),
+        col.names = c("Period", "BOI", "TD share (%)", "FD share (%)", "SD share (%)",
+                      "TD (pp)", "FD (pp)", "SD (pp)"),
+        caption = paste("Log shares of each dimension in the change in BOI, and the",
+                        "same shares expressed as percentage points (pp) of the change.")) %>%
+    kable_styling(bootstrap_options = c("striped", "hover", "condensed"))
+)
+```
+
+---
+
+# 7. Uncertainty: site-level bootstrap
+
+Uncertainty is estimated by resampling the camera stations. In each of 500
+replicates, the 60 stations are drawn with replacement, every species'
+occupancy model is refitted to the resampled detection histories, the foliage
+profiles of the same resampled stations are averaged, and TD, FD, SD and the
+BOI are recalculated. Because all three dimensions come from the same
+resampled stations, the bootstrap carries the shared site-level variation
+into the composite.
+
+The reference year is also recalculated within each replicate. Every index is
+therefore exactly 1 at year 1 in every replicate, so the interval there has
+zero width. This follows from the normalization; it does not mean the
+reference is known without error.
+
+This is the slowest step (500 replicates × 12 species × 5 years of model
+fits). After the first run, the results load from the cache.
+
+```{r bootstrap, cache=TRUE, warning=FALSE}
+n_boot <- 500   # set to 500–1000 for publication; 200 is fast for exploration
+
+boot_results <- run_cached(
+  "bootstrap",
+  key_object = list(n_boot = n_boot, seed = 2025, M = M, T = T, n_sp = n_sp,
+                     species_names = species_names, det_histories = det_histories,
+                     foliage_site_array = foliage_site_array, trait_scaled = trait_scaled),
+  expr = {
+
+    set.seed(2025)
+
+    # Storage matrices: rows = bootstrap reps, columns = survey periods
+    boot_TD  <- matrix(NA_real_, n_boot, T)
+    boot_FD  <- matrix(NA_real_, n_boot, T)
+    boot_SD  <- matrix(NA_real_, n_boot, T)
+    boot_BOI <- matrix(NA_real_, n_boot, T)
+
+    # Bookkeeping for checks: species with no detections, and all occupancy estimates
+    boot_n_floored <- matrix(NA_integer_, n_boot, T)
+
+    boot_occ_array <- array(NA_real_, dim = c(n_sp, T, n_boot),
+                             dimnames = list(species_names, paste0("t", 1:T), NULL))
+
+    site_idx_all <- 1:M   # indices to resample from
+
+    pb <- txtProgressBar(min = 0, max = n_boot, style = 3)
+
+    for (b in 1:n_boot) {
+
+      # A: resample M sites with replacement
+      boot_sites <- sample(site_idx_all, M, replace = TRUE)
+
+      occ_boot <- matrix(NA_real_, n_sp, T,
+                         dimnames = list(species_names, paste0("t", 1:T)))
+
+      for (sp in 1:n_sp) {
+        sp_name <- species_names[sp]
+
+        for (tp in 1:T) {
+          umf_orig <- det_histories[[sp_name]][[tp]]
+
+          # Detection history restricted to the resampled sites
+          y_boot   <- unmarkedFrameOccu(
+            y        = getY(umf_orig)[boot_sites, ],
+            siteCovs = siteCovs(umf_orig)[boot_sites, , drop = FALSE]
+          )
+
+          # Refit the same intercept-only model used for the point estimates
+          fit_b <- tryCatch(
+            suppressWarnings(occu(~1 ~ 1, data = y_boot)),
+            error = function(e) NULL
+          )
+
+          if (!is.null(fit_b)) {
+            psi_b <- predict(fit_b, type = "state")
+            occ_boot[sp, tp] <- mean(psi_b$Predicted)
+          } else {
+            # If the model fails (rare species), use naive occupancy of the resampled data
+            occ_boot[sp, tp] <- mean(rowSums(getY(y_boot)) > 0)
+          }
+        }
+      }
+
+      boot_n_floored[b, ] <- colSums(occ_boot <= 0)
+
+      # Keep estimates above zero so that log ratios are defined
+      occ_boot[occ_boot <= 1e-4] <- 1e-4
+
+      boot_occ_array[, , b] <- occ_boot
+
+      # B: foliage profiles from the same resampled camera stations
+      baseline_foliage_boot <- colMeans(foliage_site_array[boot_sites, , 1])
+
+      baseline_occ_boot <- occ_boot[, 1]
+
+      # C: indices for this replicate
+      for (tp in 1:T) {
+        psi_t_b     <- occ_boot[, tp]
+        foliage_t_b <- colMeans(foliage_site_array[boot_sites, , tp])
+
+        td_b  <- calc_TD(psi_t_b, baseline_occ_boot)
+        fd_b  <- calc_FD(trait_scaled, psi_t_b, baseline_occ_boot)
+        sd_b  <- calc_SD(foliage_t_b, baseline_foliage_boot)
+        BOI_b <- calc_BOI(td_b, fd_b, sd_b)
+
+        boot_TD[b, tp]  <- td_b
+        boot_FD[b, tp]  <- fd_b
+        boot_SD[b, tp]  <- sd_b
+        boot_BOI[b, tp] <- BOI_b
+      }
+
+    }
+
+    close(pb)
+    cat("\nBootstrap complete.\n")
+
+    list(boot_TD = boot_TD, boot_FD = boot_FD, boot_SD = boot_SD, boot_BOI = boot_BOI,
+         boot_n_floored = boot_n_floored, boot_occ_array = boot_occ_array)
+  }
+)
+
+boot_TD  <- boot_results$boot_TD
+boot_FD  <- boot_results$boot_FD
+boot_SD  <- boot_results$boot_SD
+boot_BOI <- boot_results$boot_BOI
+boot_n_floored  <- boot_results$boot_n_floored
+boot_occ_array  <- boot_results$boot_occ_array
+```
+
+## 7.1 Confidence intervals
+
+The 95% interval for each index and year is taken from the 2.5th and 97.5th
+percentiles of the bootstrap replicates.
+
+```{r boot_summary}
+ci_summary <- function(mat, idx_name) {
+  data.frame(
+    index  = idx_name,
+    period = 1:T,
+    mean   = colMeans(mat, na.rm = TRUE),
+    lower  = apply(mat, 2, quantile, 0.025, na.rm = TRUE),
+    upper  = apply(mat, 2, quantile, 0.975, na.rm = TRUE)
+  )
+}
+
+boot_summary <- bind_rows(
+  ci_summary(boot_TD,  "TD"),
+  ci_summary(boot_FD,  "FD"),
+  ci_summary(boot_SD,  "SD"),
+  ci_summary(boot_BOI, "BOI")
+)
+
+suppressWarnings(
+  kable(boot_summary %>% mutate(across(where(is.numeric), ~round(.x, 4))),
+        caption = paste("Bootstrap mean and 95% CI for each index.",
+                        "CI derived from 2.5th and 97.5th percentiles of",
+                        n_boot, "site-level resampling replicates.")) %>%
+    kable_styling(bootstrap_options = c("striped", "hover", "condensed"))
+)
+```
+
+---
+
+# 8. Visualize and disaggregate
+
+## 8.1 Index trajectories with their bootstrap distributions
+
+These are panels A–D of Figure 2 in the paper. Each violin shows the
+distribution of the 500 bootstrap replicates for one index and year; the black line shows the observed values. The dashed line
+marks the reference (index = 1). At year 1 every replicate equals 1, so the
+violin there is a flat line.
+
+```{r plot_fig1_violin, fig.height=8}
+idx_colours <- c(TD = "#2196F3", FD = "#4CAF50", SD = "#FF9800", BOI = "#9C27B0")
+
+fig1_boot_long <- bind_rows(
+  as.data.frame(boot_TD)  %>% mutate(index = "TD"),
+  as.data.frame(boot_FD)  %>% mutate(index = "FD"),
+  as.data.frame(boot_SD)  %>% mutate(index = "SD"),
+  as.data.frame(boot_BOI) %>% mutate(index = "BOI")
+) %>%
+  pivot_longer(starts_with("V"), names_to = "per", values_to = "value") %>%
+  mutate(period = as.integer(gsub("V", "", per)),
+         index  = factor(index, c("TD", "FD", "SD", "BOI")))
+
+fig1_obs_long <- results %>%
+  pivot_longer(c(TD, FD, SD, BOI), names_to = "index", values_to = "value") %>%
+  mutate(index = factor(index, c("TD", "FD", "SD", "BOI")))
+
+p_fig1_violin <- ggplot() +
+  geom_violin(data = fig1_boot_long,
+              aes(x = factor(period), y = value, fill = index),
+              alpha = 0.5, colour = NA, scale = "width", trim = TRUE) +
+  geom_line(data = fig1_obs_long,
+            aes(x = factor(period), y = value, group = 1),
+            colour = "grey15", linewidth = 0.9) +
+  geom_point(data = fig1_obs_long,
+             aes(x = factor(period), y = value),
+             colour = "grey15", size = 2.6) +
+  geom_hline(yintercept = 1, linetype = "dashed", colour = "grey40") +
+  scale_fill_manual(values = idx_colours) +
+  scale_x_discrete(labels = paste0("t", 1:T)) +
+  facet_wrap(~index, scales = "free_y", nrow = 2) +
+  labs(x = "Survey period", y = "Index value") +
+  theme_minimal(base_size = 12) +
+  theme(legend.position = "none",
+        strip.text = element_text(face = "bold", size = 12))
+
+p_fig1_violin
+
+ggsave(file.path(fig_dir, "Figure2A-D_index_distributions.png"), p_fig1_violin,
+       width = 9, height = 8, dpi = 300, bg = "white")
+```
+
+## 8.2 Species behind the taxonomic index
+
+TD is one number built from twelve species that move in different
+directions. This figure (panel E of Figure 2 in the paper) plots each species' occupancy divided by its own
+year-1 value, the ratio that TD averages on the log scale. Colours show each
+species' true baseline rarity from the simulation parameters.
+
+```{r plot_species_disaggregation, fig.height=7, fig.width=9}
+# Rarity classes from the true simulated baseline occupancy
+rarity_colours <- c("Very rare" = "#67000D", "Rare" = "#F16913",
+                     "Common" = "#74C476", "Very common" = "#005A32")
+
+species_baseline_true <- plogis(sp_params[, "logit_psi0"])
+
+species_occ_long <- as.data.frame(occ_matrix) %>%
+  rownames_to_column("species") %>%
+  pivot_longer(-species, names_to = "period", values_to = "occupancy") %>%
+  mutate(period = as.integer(gsub("t", "", period))) %>%
+  # Each species relative to its own t1 value, the ratio TD averages
+  group_by(species) %>%
+  mutate(occ_ratio = occupancy / occupancy[period == 1]) %>%
+  ungroup() %>%
+  mutate(
+    species_label = species_common_names[species],
+    rarity = case_when(
+      species_baseline_true[species] < 0.2 ~ "Very rare",
+      species_baseline_true[species] < 0.4 ~ "Rare",
+      species_baseline_true[species] < 0.6 ~ "Common",
+      TRUE                                 ~ "Very common"
+    ),
+    rarity = factor(rarity, c("Very rare", "Rare", "Common", "Very common"))
+  )
+
+species_end_labels <- species_occ_long %>% filter(period == T)
+
+p_species <- ggplot(species_occ_long, aes(x = period, y = occ_ratio,
+                                            colour = rarity, group = species)) +
+  geom_hline(yintercept = 1, linetype = "dashed", colour = "grey80", linewidth = 0.4) +
+  geom_line(linewidth = 0.9, alpha = 0.85) +
+  geom_point(size = 1.8) +
+  # Every line labelled at the right-hand margin
+  geom_text_repel(data = species_end_labels,
+                   aes(label = species_label),
+                   hjust = 0, direction = "y", nudge_x = 0.15,
+                   xlim = c(T + 0.05, NA),
+                   size = 3.2, fontface = "italic",
+                   segment.size = 0.3, segment.colour = "grey60",
+                   min.segment.length = 0, seed = 42,
+                   show.legend = FALSE) +
+  scale_colour_manual(values = rarity_colours, name = "Baseline rarity (t1 occupancy)") +
+  scale_x_continuous(breaks = 1:T, labels = paste0("t", 1:T),
+                      expand = expansion(mult = c(0.03, 0.38))) +
+  labs(x = "Survey period", y = expression("Occupancy relative to baseline"~(hat(psi)[t]/hat(psi)[1]))) +
+  theme_minimal(base_size = 12) +
+  theme(legend.position = "bottom")
+
+p_species
+
+ggsave(file.path(fig_dir, "Figure2E_species_trajectories.png"), p_species,
+       width = 9, height = 7, dpi = 300, bg = "white")
+```
+
+## 8.3 Species in functional trait space
+
+This figure places each species by its two traits and sizes it by its
+occupancy in each year. It shows all five years; the paper's Figure 2F shows
+only the first and last. The value in each panel is the FD index, FDiv
+relative to year 1. The axes use log10 of the raw trait values for
+display only, because both traits span two orders of magnitude; FDiv itself
+is calculated on the standardized traits from Section 3.
+
+No species is lost from the simulated community, so the convex hull of the
+trait cloud (dashed polygon) is the same in every year. What changes is how
+occupancy is spread across the species inside that fixed hull, which is what
+FDiv summarizes. The two markers show the unweighted centroid of all species
+(×) and the occupancy-weighted centroid (diamond) as visual reference points;
+FDiv is not the distance between them.
+
+```{r plot_fd_trait_space, fig.height=8, fig.width=10}
+# log10 of the raw traits, for display only
+trait_space_df <- trait_df %>%
+  mutate(trait1 = log10(body_mass_kg), trait2 = log10(home_range_km2)) %>%
+  select(species, trait1, trait2) %>%
+  mutate(
+    species_label = species_common_names[species],
+    rarity = case_when(
+      species_baseline_true[species] < 0.2 ~ "Very rare",
+      species_baseline_true[species] < 0.4 ~ "Rare",
+      species_baseline_true[species] < 0.6 ~ "Common",
+      TRUE                                 ~ "Very common"
+    ),
+    rarity = factor(rarity, c("Very rare", "Rare", "Common", "Very common"))
+  )
+
+# Convex hull of the trait cloud (first point repeated to close the polygon)
+hull_idx <- chull(trait_space_df$trait1, trait_space_df$trait2)
+hull_pts <- trait_space_df[c(hull_idx, hull_idx[1]), c("trait1", "trait2")]
+
+shoelace_area <- function(x, y) {
+  n <- length(x) - 1  # last point repeats the first to close the polygon
+  abs(sum(x[1:n] * y[2:(n + 1)] - x[2:(n + 1)] * y[1:n])) / 2
+}
+hull_area <- shoelace_area(hull_pts$trait1, hull_pts$trait2)
+cat("Fixed trait-space hull area (log10 units):", round(hull_area, 2), "\n")
+
+# Reference points: unweighted centroid and occupancy-weighted centroid per period
+hull_centroid <- colMeans(trait_space_df[, c("trait1", "trait2")])
+
+weighted_centroids <- map_dfr(1:T, function(tp) {
+  w <- occ_matrix[trait_space_df$species, tp]
+  data.frame(period = tp,
+             trait1 = weighted.mean(trait_space_df$trait1, w),
+             trait2 = weighted.mean(trait_space_df$trait2, w))
+})
+
+# One row per species and period; trend_dir is the true simulated direction
+fd_space_long <- map_dfr(1:T, function(tp) {
+  trait_space_df %>%
+    mutate(period = tp, occupancy = occ_matrix[species, tp])
+}) %>%
+  mutate(
+    beta_trend = sp_params[species, "beta_trend"],
+    trend_dir = case_when(
+      beta_trend > 0 ~ "Increasing",
+      beta_trend < 0 ~ "Decreasing",
+      TRUE            ~ "Stable"
+    )
+  )
+
+hull_facet <- map_dfr(1:T, function(tp) hull_pts %>% mutate(period = tp))
+
+# FD index (FDiv relative to t1) for each period, shown in each panel
+fd_labels <- results %>%
+  transmute(period, label = paste0("FD = ", round(FD, 3)))
+label_pos <- data.frame(x = min(trait_space_df$trait1),
+                         y = max(trait_space_df$trait2) * 1.15)
+
+centroid_df <- map_dfr(1:T, function(tp) {
+  rbind(
+    data.frame(period = tp,
+               trait1 = unname(hull_centroid["trait1"]),
+               trait2 = unname(hull_centroid["trait2"]),
+               type = "Unweighted centroid (all species equal)"),
+    weighted_centroids %>% filter(period == tp) %>%
+      mutate(type = "Occupancy-weighted centroid")
+  )
+})
+
+p_fd_space <- ggplot(fd_space_long, aes(x = trait1, y = trait2)) +
+  geom_polygon(data = hull_facet, aes(x = trait1, y = trait2),
+               fill = NA, colour = "grey55", linetype = "dashed",
+               inherit.aes = FALSE) +
+  geom_point(aes(size = occupancy, colour = rarity), shape = 1, stroke = 1.1) +
+  # Triangle inside each ring: true trend direction (none for stable species)
+  geom_point(data = filter(fd_space_long, trend_dir != "Stable"),
+             aes(shape = trend_dir), size = 2, colour = "black", fill = "black") +
+  geom_point(data = centroid_df, aes(x = trait1, y = trait2, shape = type),
+             size = 3.2, colour = "black", inherit.aes = FALSE) +
+  geom_text(data = cbind(fd_labels, label_pos),
+            aes(x = x, y = y, label = label),
+            hjust = 0, size = 3.4, colour = "grey20", inherit.aes = FALSE) +
+  # Species labelled in the t1 panel only
+  geom_text_repel(data = filter(fd_space_long, period == 1),
+                   aes(label = species_label), colour = "grey20",
+                   size = 2.8, fontface = "italic", max.overlaps = Inf,
+                   seed = 42, show.legend = FALSE) +
+  facet_wrap(~period, nrow = 2, labeller = as_labeller(function(x) paste0("t", x))) +
+  scale_size_continuous(name = "Occupancy", range = c(1, 10),
+                         breaks = c(0.2, 0.4, 0.6, 0.8), limits = c(0, 1)) +
+  scale_colour_manual(values = rarity_colours, name = "Baseline rarity (t1 occupancy)") +
+  scale_shape_manual(name = "True trend / reference points",
+                      values = c("Increasing" = 24, "Decreasing" = 25,
+                                 "Unweighted centroid (all species equal)" = 4,
+                                 "Occupancy-weighted centroid" = 18)) +
+  labs(x = expression(log[10]~"(body mass, kg)"),
+       y = expression(log[10]~"(home range, km"^2*")")) +
+  theme_minimal(base_size = 12) +
+  theme(legend.position = "bottom", legend.box = "vertical")
+
+p_fd_space
+
+ggsave(file.path(fig_dir, "FD_trait_space_all_periods.png"), p_fd_space,
+       width = 10, height = 8, dpi = 300, bg = "white")
+```
+
+## 8.4 Which species move FDiv
+
+FDiv rises when occupancy shifts toward species far from the center of trait
+space, and falls when it shifts toward species near the center. Whether a
+species is rare or common does not matter in itself; its position in trait
+space does.
+
+The table gives a directional guide. The center of trait space is the
+centroid of the convex-hull vertices, the same center `fd_fdiv()` uses, on
+the standardized traits. For each species, $\Delta G$ is its distance from
+that center minus the average distance across species (positive =
+peripheral, negative = central). A species pushes FDiv up when its change in
+occupancy has the same sign as its $\Delta G$: a peripheral species gaining
+occupancy, or a central species losing it. FDiv also rescales occupancy into
+relative weights and divides by a normalizing term, so the table shows
+direction, not exact contributions.
+
+```{r fd_driver_diagnostic}
+hull_z <- chull(trait_scaled[, 1], trait_scaled[, 2])
+G <- colMeans(trait_scaled[hull_z, ])
+dist_to_G <- sqrt(rowSums(sweep(as.matrix(trait_scaled), 2, G)^2))
+delta_G   <- dist_to_G - mean(dist_to_G)
+
+fd_driver_table <- trait_space_df %>%
+  mutate(
+    beta_trend    = sp_params[species, "beta_trend"],
+    occ_t1        = occ_matrix[species, 1],
+    occ_tT        = occ_matrix[species, T],
+    delta_occ     = occ_tT - occ_t1,
+    delta_G       = delta_G[species],
+    pushes_FDiv   = ifelse(delta_G * delta_occ >= 0, "Up", "Down")
+  ) %>%
+  arrange(desc(abs(delta_G * delta_occ))) %>%
+  select(species_label, beta_trend, occ_t1, occ_tT, delta_occ, delta_G, pushes_FDiv)
+
+suppressWarnings(
+  kable(fd_driver_table, digits = 3,
+        col.names = c("Species", "True trend (beta)", "Occupancy t1",
+                      paste0("Occupancy t", T), "Delta occupancy",
+                      "Delta-G (trait centrality)", "Pushes FDiv"),
+        caption = paste("Species ranked by |Delta-G x Delta occupancy| --",
+                        "the approximate size of their individual pull on",
+                        "FDiv. Delta-G > 0 = more peripheral in trait",
+                        "space than the community average; Delta-G < 0 =",
+                        "more central. A species pushes FDiv up when its",
+                        "occupancy change has the SAME sign as its",
+                        "Delta-G (e.g. a peripheral species gaining",
+                        "weight, or a central species losing it).")) %>%
+    kable_styling(bootstrap_options = c("striped", "hover", "condensed"))
+)
+```
+
+## 8.5 Figure 2 of the paper
+
+This figure combines the panels above as Figure 2 of the paper: the four
+bootstrap distributions (A–D), the species trajectories (E) and the trait
+space at the first and last year (F). The 95% interval is drawn as an error
+bar inside each violin. The figure is saved to `outputs/simulation/figures/` before it is
+displayed, because a small plotting window can prevent a six-panel figure
+from rendering on screen.
+
+```{r plot_composite_6panel, fig.width=13, fig.height=15}
+# Shared text sizes for all panels
+panel_text_theme <- theme(
+  axis.title   = element_text(face = "bold", size = 15),
+  axis.text    = element_text(size = 12),
+  legend.text  = element_text(size = 12),
+  legend.title = element_text(face = "bold", size = 13),
+  legend.key.size = unit(0.5, "cm")
+)
+
+# Panel F: trait space at t1 and the last period only
+fd_space_compact    <- filter(fd_space_long, period %in% c(1, T))
+hull_facet_compact  <- filter(hull_facet, period %in% c(1, T))
+centroid_compact    <- filter(centroid_df, period %in% c(1, T)) %>%
+  mutate(type = recode(type,
+                        "Unweighted centroid (all species equal)" = "Unweighted centroid"))
+fd_labels_compact   <- filter(fd_labels, period %in% c(1, T))
+
+p_fd_space_compact <- ggplot(fd_space_compact, aes(x = trait1, y = trait2)) +
+  geom_polygon(data = hull_facet_compact, aes(x = trait1, y = trait2),
+               fill = NA, colour = "grey55", linetype = "dashed",
+               inherit.aes = FALSE) +
+  # Rarity legend shown once, in panel E
+  geom_point(aes(size = occupancy, colour = rarity), shape = 1, stroke = 1.1,
+             show.legend = c(colour = FALSE, size = TRUE)) +
+  geom_point(data = filter(fd_space_compact, trend_dir != "Stable"),
+             aes(shape = trend_dir), size = 2, colour = "black", fill = "black") +
+  geom_point(data = centroid_compact, aes(x = trait1, y = trait2, shape = type),
+             size = 3, colour = "black", inherit.aes = FALSE, show.legend = FALSE) +
+  geom_text(data = cbind(fd_labels_compact, label_pos),
+            aes(x = x, y = y, label = label),
+            hjust = 0, size = 5, fontface = "bold", colour = "grey20",
+            inherit.aes = FALSE) +
+  geom_text_repel(data = filter(fd_space_compact, period == 1),
+                   aes(label = species_label), colour = "grey20",
+                   size = 2.4, fontface = "italic", max.overlaps = Inf,
+                   seed = 42, show.legend = FALSE) +
+  facet_wrap(~period, nrow = 1, labeller = as_labeller(function(x) paste0("t", x))) +
+  scale_size_continuous(name = "Occupancy", range = c(1, 7),
+                         breaks = c(0.2, 0.4, 0.6, 0.8), limits = c(0, 1)) +
+  scale_colour_manual(values = rarity_colours, name = "Baseline rarity") +
+  # breaks limits the legend to the two trend symbols
+  scale_shape_manual(name = "Trend",
+                      values = c("Increasing" = 24, "Decreasing" = 25,
+                                 "Unweighted centroid" = 4,
+                                 "Occupancy-weighted centroid" = 18),
+                      breaks = c("Increasing", "Decreasing")) +
+  labs(x = expression(log[10]~"(body mass, kg)"),
+       y = expression(log[10]~"(home range, km"^2*")")) +
+  theme_minimal(base_size = 12) +
+  panel_text_theme +
+  theme(legend.position = "bottom", legend.box = "vertical",
+        strip.text = element_text(face = "bold", size = 13))
+
+# Panels A-D: one violin plot per index, with the 95% interval as an error bar
+plot_index_violin <- function(idx_name) {
+  ci_df <- fig1_boot_long %>%
+    filter(index == idx_name) %>%
+    group_by(period) %>%
+    summarise(lower = quantile(value, 0.025, na.rm = TRUE),
+              upper = quantile(value, 0.975, na.rm = TRUE),
+              .groups = "drop")
+
+  ggplot() +
+    geom_violin(data = filter(fig1_boot_long, index == idx_name),
+                aes(x = factor(period), y = value),
+                fill = idx_colours[idx_name], alpha = 0.5, colour = NA,
+                scale = "width", trim = TRUE) +
+    geom_errorbar(data = ci_df,
+                  aes(x = factor(period), ymin = lower, ymax = upper),
+                  width = 0.12, colour = "black", linewidth = 0.6) +
+    geom_line(data = filter(fig1_obs_long, index == idx_name),
+              aes(x = factor(period), y = value, group = 1),
+              colour = "grey15", linewidth = 0.9) +
+    geom_point(data = filter(fig1_obs_long, index == idx_name),
+               aes(x = factor(period), y = value),
+               colour = "grey15", size = 2.4) +
+    geom_hline(yintercept = 1, linetype = "dashed", colour = "grey40") +
+    scale_x_discrete(labels = paste0("t", 1:T)) +
+    labs(x = "Survey period", y = idx_name) +
+    theme_minimal(base_size = 12) +
+    panel_text_theme +
+    theme(legend.position = "none")
+}
+
+p_TD  <- plot_index_violin("TD")
+p_FD  <- plot_index_violin("FD")
+p_SD  <- plot_index_violin("SD")
+p_BOI <- plot_index_violin("BOI")
+
+# Panel E: species trajectories with composite text sizes and an untitled legend
+p_disagg_species <- p_species +
+  scale_colour_manual(values = rarity_colours, name = NULL,
+                       guide = guide_legend(nrow = 2)) +
+  panel_text_theme
+
+# Assemble: indices (A-D), then disaggregation (E-F), with one shared legend
+p_composite <- (p_TD | p_FD) /
+  (p_SD | p_BOI) /
+  (p_disagg_species | p_fd_space_compact) +
+  plot_layout(heights = c(1, 1, 1.3), guides = "collect") +
+  plot_annotation(tag_levels = "A") &
+  theme(plot.tag = element_text(face = "bold", size = 20),
+        legend.position = "bottom",
+        legend.box = "vertical",
+        legend.justification = "center")
+
+ggsave(file.path(fig_dir, "Figure2_simulation_composite.png"), p_composite,
+       width = 13, height = 15, dpi = 300, bg = "white")
+
+tryCatch(
+  print(p_composite),
+  error = function(e) {
+    message("Composite preview skipped (plotting device likely too small): ",
+            conditionMessage(e),
+            "\nThe saved file (outputs/simulation/figures/Figure2_simulation_composite.png) was ",
+            "written above and is unaffected -- open it directly, or widen ",
+            "the Plots pane and re-run just this chunk to preview inline.")
+  }
+)
+```
+
+---
+
+# 9. Reading the final year
+
+A short summary of each index in the last year. Values within 2% of 1 are
+labelled stable.
+
+```{r interpretation}
+final <- results[T, ]
+
+cat("============================================================\n")
+cat(" Biodiversity Status at Final Survey Period (t", T, ")\n", sep = "")
+cat("============================================================\n")
+for (idx in c("TD", "FD", "SD", "BOI")) {
+  val    <- final[[idx]]
+  status <- if (val > 1.02) "INCREASING  ▲" else if (val < 0.98) "DECLINING   ▼" else "STABLE      ●"
+  cat(sprintf("  %-6s = %.4f   %s\n", idx, val, status))
+}
+cat("------------------------------------------------------------\n")
+cat("  BOI > 1  →  Composite higher than at the reference\n")
+cat("  BOI < 1  →  Composite lower than at the reference\n")
+cat("  BOI = 1  →  No change in the composite\n")
+cat("============================================================\n")
+```
+
+---
+
+# 10. Save outputs
+
+The index values, bootstrap summaries and occupancy estimates are written to
+CSV files in `outputs/simulation/`.
+
+```{r save}
+write.csv(results,      file.path(out_dir, "biodiversity_indices.csv"),  row.names = FALSE)
+write.csv(boot_summary, file.path(out_dir, "bootstrap_summary.csv"),     row.names = FALSE)
+write.csv(round(occ_matrix, 4), file.path(out_dir, "occupancy_estimates.csv"))
+cat("Files saved in", out_dir, "\n")
+```
+
+---
+
+# References
+
+Grenié, M. & Gruson, H. (2023). fundiversity: a modular R package to compute functional diversity indices. *Ecography* 2023, e06585.
+
+Jones, K. E. et al. (2009). PanTHERIA: a species-level database of life history, ecology, and geography of extant and recently extinct mammals. *Ecology* 90, 2648.
+
+Tobias, J. A. et al. (2022). AVONET: morphological, ecological and geographical data for all birds. *Ecology Letters* 25, 581–597.
+
+Villéger, S., Mason, N. W. H. & Mouillot, D. (2008). New multidimensional functional diversity indices for a multifaceted framework in functional ecology. *Ecology* 89, 2290–2301.
+
+# Session info
+
+```{r session_info}
+sessionInfo()
+```

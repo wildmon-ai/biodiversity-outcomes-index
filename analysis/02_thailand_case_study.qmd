@@ -1,0 +1,423 @@
+---
+title: "The Biodiversity Outcomes Index with field data"
+subtitle: "Case study: rubber agroforestry in southern Thailand"
+lightbox: true
+toc: true
+format:
+  html:
+    code-fold: true
+    code-block-bg: true
+    code-block-border-left: "#31BAE9"
+execute:
+  warning: false
+  message: false
+---
+
+::: {.callout-note appearance="simple"}
+**Accompanying code to the paper.** Ahumada, J. A., Andrade Núñez, M. J., Bicudo, T., Lizcano, D., Ribeiro Jr, J., Commons, M. B., Tongkaemkaew, U., Smith, L., Luther, D. & Campos-Cerqueira, M. (2026). The Biodiversity Outcomes Index: a decomposable composite of complementary biodiversity indicators for monitoring conservation outcomes. *EcoEvoRxiv*, preprint. DOI pending.
+
+**License.** Code: [MIT License](https://opensource.org/licenses/MIT). Text and figures: [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/).
+:::
+
+# Overview
+
+This notebook calculates the Biodiversity Outcomes Index (BOI) from field
+data. It compares groups of sites (here, four land-management classes) with a
+reference group (rubber monoculture). Each dimension of biodiversity becomes a
+ratio to the reference, the ratios are combined into the BOI, and the result
+is taken apart again into dimensions, species and traits.
+
+The case study uses three dimensions, measured at 77 sites:
+
+- **Taxonomic diversity (TD):** occupancy of 128 species (birds, amphibians,
+  mammals and a reptile) estimated from acoustic recorders with a spatial
+  multi-species occupancy model.
+- **Functional diversity (FD):** functional divergence of the 114 bird
+  species, using wing length and body mass from AVONET.
+- **Structural diversity (SD):** foliage height diversity from GEDI lidar,
+  extrapolated to each site.
+
+The analysis is driven by one section, **Inputs**, where each dimension is
+described in a few lines. The rest of the notebook works for any number of
+dimensions and any of the three dimension types below, so the same code can be
+run on other data by editing that section only.
+
+| Type | What it measures | Input |
+|---|---|---|
+| `species` | Geometric mean of each species' group mean relative to the reference | Sites × species table of occupancy, density or abundance |
+| `functional` | Functional divergence (FDiv) of each group, weighted by the species values | The same sites × species table, plus a species × traits table |
+| `variables` | Weighted geometric mean of one or more site variables relative to the reference | Sites × variables table (e.g. foliage height diversity, canopy height, tree density) |
+
+Every dimension equals 1 in the reference group. A value above 1 is an
+increase relative to the reference; a value below 1 is a decrease. The BOI is
+the weighted geometric mean of the dimensions.
+
+The general functions are in `R/boi_functions.R`. Paths are relative to the
+repository root.
+
+```{r setup}
+source("R/boi_functions.R")
+```
+
+# 1. Inputs
+
+The files needed for this case study are:
+
+| File | Contents |
+|---|---|
+| `data/thailand/sites.csv` | One row per site: `site_name` and its `group` (management class). This is the only place group labels are read from. |
+| `data/thailand/occupancy_mean.csv` | Posterior mean occupancy: one row per site, one column per species |
+| `data/thailand/occupancy_draws.rds` | Posterior draws of occupancy: an array of draws × species × sites (211 MB, downloaded from Zenodo with `scripts/download_data.R`; optional, see below) |
+| `data/thailand/traits_birds.csv` | Wing length (mm) and body mass (g) for 114 birds, from AVONET (BirdLife taxonomy), with names matched to the occupancy data |
+| `data/thailand/structure_FHD.csv` | Foliage height diversity (Shannon entropy, mean and standard deviation) within 200 m of each site |
+
+Uncertainty comes from posterior draws when they are given for a dimension,
+and otherwise from a bootstrap that resamples sites within each group. If the
+posterior draws have not been downloaded, the notebook still runs and uses the
+bootstrap for every dimension. Those intervals are narrower for TD and FD,
+because resampling sites does not carry the uncertainty of the occupancy model.
+
+```{r inputs}
+sites_file  <- "data/thailand/sites.csv"
+draws_file  <- "data/thailand/occupancy_draws.rds"
+if (!file.exists(draws_file)) {
+  cat("Posterior draws not found (run scripts/download_data.R); all intervals use the site bootstrap.\n")
+  draws_file <- NULL
+}
+reference   <- "Monoculture"
+group_order <- c("Monoculture", "Early stage", "Advanced stage", "Forest")
+
+dimensions <- list(
+
+  TD = list(
+    type  = "species",
+    label = "Occupancy",
+    file  = "data/thailand/occupancy_mean.csv",
+    draws = draws_file
+  ),
+
+  FD = list(
+    type   = "functional",
+    file   = "data/thailand/occupancy_mean.csv",
+    draws  = draws_file,
+    traits = list(file        = "data/thailand/traits_birds.csv",
+                  species_col = "species",
+                  columns     = c("wing_length_mm", "mass_g"),
+                  log         = FALSE)
+  ),
+
+  SD = list(
+    type      = "variables",
+    file      = "data/thailand/structure_FHD.csv",
+    variables = list(
+      FHD = list(column = "FHD_mean", se_column = "FHD_std", transform = "exp")
+    )
+  )
+)
+
+weights <- NULL          # NULL = equal weights for all dimensions
+
+n_boot  <- 500           # bootstrap replicates, and replicates used for the BOI
+seed    <- 2025
+
+contrast_group     <- "Forest"                                  # used for species and trait figures
+trait_space_groups <- c("Monoculture", "Advanced stage", "Forest")
+direction_threshold <- 0.10                                     # ±10% counts as "stable"
+
+output_dir <- "outputs/thailand_case_study"
+```
+
+In the structural dimension, `se_column` gives each site a weight of
+1/standard deviation², so better-estimated sites count more, and
+`transform = "exp"` turns the entropy into a Hill number (the effective number
+of foliage layers) before the ratio is taken.
+
+# 2. Load and check the data
+
+Each file is checked as it is read: every site in `sites.csv` must appear in
+each data file, values must be non-negative and complete, and posterior draws
+must contain the same species and sites. Group labels are taken only from
+`sites.csv`, so a label column left in a data file cannot override them.
+
+```{r load}
+sites  <- read_sites(sites_file)
+groups <- group_order
+stopifnot(all(groups %in% sites$group), reference %in% groups)
+
+dims <- lapply(dimensions, load_dimension, sites = sites)
+w    <- dimension_weights(names(dims), weights)
+
+fig_dir <- file.path(output_dir, "figures")
+tab_dir <- file.path(output_dir, "tables")
+for (d in c(fig_dir, tab_dir)) if (!dir.exists(d)) dir.create(d, recursive = TRUE)
+
+knitr::kable(count(sites, group) |> arrange(match(group, group_order)),
+             col.names = c("Group", "Sites"), caption = "Sites per group")
+
+knitr::kable(tibble(
+  Dimension   = names(dims),
+  Type        = sapply(dims, `[[`, "type"),
+  Columns     = sapply(dims, function(d) ncol(d$data)),
+  Uncertainty = ifelse(sapply(dims, function(d) is.null(d$draws)), "site bootstrap", "posterior draws"),
+  Weight      = round(w, 3)
+), caption = "Dimensions")
+
+if (!is.null(dims$FD)) {
+  cat(length(dims$FD$traits$excluded), "species have no trait values and are not used for FD.\n")
+}
+```
+
+# 3. Calculate the indices
+
+Each dimension is calculated once per group from the point estimates, then
+combined into the BOI.
+
+```{r indices}
+point <- sapply(dims, function(d) dimension_index(d, d$data, sites$group, groups, reference))
+point <- matrix(point, nrow = length(groups), dimnames = list(groups, names(dims)))
+boi   <- combine_boi(point, w)
+
+index_table <- as_tibble(point, rownames = "group") |> mutate(BOI = boi)
+
+knitr::kable(index_table, digits = 3, caption = paste("Index values relative to", reference))
+```
+
+# 4. Uncertainty
+
+For a dimension with posterior draws, the index is recalculated for every
+draw. For the others, sites are resampled with replacement within each group
+and the index is recalculated in each replicate; the reference group is
+resampled too. Because the reference is recalculated each time, every index is
+exactly 1 for the reference, with an interval of zero width; this follows from
+the normalization and does not mean the reference is known without error.
+
+To build the BOI, each dimension contributes `n_boot` replicates: a random
+subset of the posterior draws (the same subset for dimensions that share a
+draws file) and the bootstrap replicates. Pairing them treats the two sources
+of uncertainty as independent.
+
+These are the slowest steps; results are saved in a cache and reloaded while
+the inputs stay the same.
+
+```{r uncertainty}
+resamples <- site_resamples(sites$group, groups, n_boot, seed)
+cache_dir <- file.path(output_dir, "cache")
+input_md5 <- tools::md5sum(unique(c(sites_file, unlist(lapply(dimensions, function(d)
+  c(d$file, d$draws, d$traits$file))))))
+
+reps <- lapply(names(dims), function(nm) {
+  run_cached(paste0(nm, "_replicates"),
+             key = list(dimensions[[nm]], input_md5, groups, reference, n_boot, seed),
+             expr = dimension_replicates(dims[[nm]], sites$group, groups, reference, resamples),
+             cache_dir = cache_dir)
+}) |> setNames(names(dims))
+
+paired <- paired_replicates(reps, dims, n_boot, seed)
+boi_reps <- sapply(groups, function(g) combine_boi(sapply(paired, function(r) r[, g]), w))
+reps_all <- c(reps, list(BOI = boi_reps))
+
+ci <- lapply(reps_all, function(r) apply(r, 2, interval))
+
+results <- bind_rows(lapply(names(reps_all), function(nm) {
+  tibble(index = nm, group = groups,
+         value = if (nm == "BOI") boi else point[, nm],
+         lower95 = ci[[nm]][1, groups], upper95 = ci[[nm]][2, groups])
+}))
+
+knitr::kable(results, digits = 3, caption = "Index values with 95% intervals")
+```
+
+# 5. How much each dimension contributes
+
+On the log scale the BOI is additive. For dimension $k$ with weight $w_k$,
+its contribution is $a_k = w_k \ln B_k$, and the $a_k$ sum to $\ln BOI$. The
+log share $s_k = a_k / \ln BOI$ is the part of the change in the BOI that
+comes from dimension $k$; multiplied by $100\,(BOI - 1)$ it is expressed in
+percentage points. A share is negative when a dimension moves against the
+composite, can exceed 100% when dimensions offset one another, and is not an
+estimate of a causal effect.
+
+```{r shares}
+shares <- log_shares(index_table, w, reference)
+knitr::kable(shares |> select(group, dimension, share_percent, percentage_points),
+             digits = 1, col.names = c("Group", "Dimension", "Share (%)", "Percentage points"))
+```
+
+A similar BOI can hide different component profiles, so the shares are worth
+reading next to the index values.
+
+# 6. Comparing groups with each other
+
+Each group is compared with the reference by construction. To compare two
+non-reference groups, the ratio between them is calculated within each
+replicate. The table gives the median ratio, its 95% interval and the share of
+replicates in which the first group is higher.
+
+```{r contrasts}
+contrasts <- group_contrasts(reps_all, setdiff(groups, reference))
+knitr::kable(contrasts, digits = 3,
+             col.names = c("Index", "Comparison", "Ratio", "Lower 95%", "Upper 95%", "P(higher)"))
+```
+
+An interval that includes 1 means the data do not separate the two groups; it
+does not show that they are equivalent.
+
+# 7. All indices together (Figure 3)
+
+Each panel shows the distribution of replicates for one index (violins), the
+95% interval (error bars) and the point estimate (dots). The dashed line marks
+the reference.
+
+```{r figure-composite, fig.width=10, fig.height=9}
+cols <- index_colours(names(dims))
+panels <- lapply(names(reps_all), function(nm) {
+  pt <- if (nm == "BOI") setNames(boi, groups) else point[, nm]
+  plot_index_panel(nm, reps_all[[nm]], pt, ci[[nm]], group_order, cols[[nm]])
+})
+p_composite <- wrap_plots(panels, ncol = 2) +
+  plot_annotation(tag_levels = "A") &
+  theme(plot.tag = element_text(face = "bold", size = 20))
+
+ggsave(file.path(fig_dir, "Figure3_case_study_composite.png"), p_composite,
+       width = 10, height = 4.5 * ceiling(length(panels) / 2), dpi = 300, bg = "white")
+p_composite
+```
+
+# 8. Species behind the taxonomic index (Figure 4, Table 1)
+
+A `species` dimension is a geometric mean over species, so it can be split
+into one ratio per species. The figure shows each species relative to its own
+value in the reference group, coloured by its direction of change between the
+reference and the comparison group. The table counts species whose ratio is
+more than 10% above or below 1 in each group.
+
+```{r species, fig.width=9, fig.height=6}
+species_dims <- names(dims)[sapply(dims, `[[`, "type") == "species"]
+
+for (nm in species_dims) {
+  r <- species_ratios(dims[[nm]]$data, sites$group, groups, reference)
+
+  value_label <- if (is.null(dims[[nm]]$label)) "Value" else dims[[nm]]$label
+  p <- plot_species_ratios(r, reference, contrast_group, group_order,
+                           threshold = direction_threshold, value_label = value_label)
+  file_name <- if (nm == "TD") "Figure4_TD_species.png" else paste0(nm, "_species.png")
+  ggsave(file.path(fig_dir, file_name), p, width = 9, height = 6, dpi = 300, bg = "white")
+  print(p)
+
+  directions <- species_direction(r, reference, direction_threshold)
+  counts <- directions |>
+    count(group, direction) |>
+    pivot_wider(names_from = direction, values_from = n, values_fill = 0) |>
+    mutate(group = factor(group, levels = group_order)) |>
+    arrange(group)
+  counts <- counts |> mutate(Total = rowSums(across(-group)))
+  write_csv(counts, file.path(tab_dir, if (nm == "TD") "Table1_TD_species_direction.csv"
+                                       else paste0(nm, "_species_direction.csv")))
+  write_csv(as_tibble(t(r), rownames = "species"),
+            file.path(tab_dir, paste0(nm, "_species_ratios.csv")))
+  print(knitr::kable(counts, caption = paste(nm, ": species by direction of change relative to", reference)))
+}
+```
+
+# 9. Species behind the functional index (Figure 5)
+
+Functional divergence rises when the species values shift toward species far
+from the center of trait space, and falls when they shift toward species near
+the center. The figure places each species by its first two traits (log10 of
+the raw values, for display) and sizes it by its group mean. The ten species
+that contribute most to the change between the reference and the comparison
+group are outlined. A species' contribution is the change in its relative
+weight multiplied by its distance from the center of trait space (the centroid
+of the convex-hull vertices, on the standardized traits) minus the mean
+distance. The inset shows the absolute FDiv of each group; the value at the top
+is the FD index.
+
+```{r functional, fig.width=13, fig.height=5.5}
+functional_dims <- names(dims)[sapply(dims, `[[`, "type") == "functional"]
+
+for (nm in functional_dims) {
+  contrib <- fd_contributions(dims[[nm]], reference, contrast_group, sites$group)
+  write_csv(contrib, file.path(tab_dir, paste0(nm, "_species_contributions.csv")))
+
+  p <- plot_trait_space(dims[[nm]], sites$group, trait_space_groups, reference,
+                        contrast_group, point[, nm],
+                        axis_labels = c("log10 (wing length, mm)", "log10 (body mass, g)"))
+  file_name <- if (nm == "FD") "Figure5_FD_trait_space.png" else paste0(nm, "_trait_space.png")
+  ggsave(file.path(fig_dir, file_name), p, width = 13, height = 5.5, dpi = 300, bg = "white")
+  print(p)
+
+  print(knitr::kable(head(contrib, 10), digits = 4,
+                     caption = paste("Top 10 contributions to the change in FDiv,",
+                                     reference, "to", contrast_group)))
+}
+```
+
+# 10. Save outputs
+
+```{r save}
+write_csv(results,   file.path(tab_dir, "BOI_results.csv"))
+write_csv(shares,    file.path(tab_dir, "BOI_log_shares.csv"))
+write_csv(contrasts, file.path(tab_dir, "BOI_group_contrasts.csv"))
+cat("Figures in", fig_dir, "\nTables in", tab_dir, "\n")
+```
+
+# Adapting the analysis to your data
+
+Only the **Inputs** section changes. Some examples:
+
+**Densities instead of occupancy.** Use a `species` dimension with a sites ×
+species table of densities. Species that are absent from the reference group
+cannot form a ratio and are left out with a message; zeros elsewhere are set
+to a small floor before taking logs.
+
+```r
+TD = list(type = "species", label = "Density", file = "data/my_densities.csv")
+```
+
+**Several structural variables in one dimension.** List them under
+`variables`. Each is turned into a ratio to the reference, and the ratios are
+combined with a geometric mean (equal weights unless `weight` is given).
+
+```r
+SD = list(
+  type = "variables",
+  file = "data/my_structure.csv",
+  variables = list(
+    FHD          = list(column = "FHD_mean", se_column = "FHD_std", transform = "exp"),
+    canopy       = list(column = "canopy_height_m"),
+    tree_density = list(column = "trees_per_ha")
+  )
+)
+```
+
+**Another taxonomic dimension, such as trees.** Add a second `species`
+dimension. Without posterior draws its uncertainty comes from the site
+bootstrap.
+
+```r
+TD_trees = list(type = "species", label = "Abundance", file = "data/tree_abundance.csv")
+```
+
+**Unequal weights.** Give one weight per dimension; they are rescaled to sum
+to 1.
+
+```r
+weights <- c(TD = 2, FD = 1, SD = 1)
+```
+
+**Comparisons through time.** Use survey periods as the groups in
+`sites.csv`, with the first period as the reference.
+
+# References
+
+Grenié, M. & Gruson, H. (2023). fundiversity: a modular R package to compute functional diversity indices. *Ecography* 2023, e06585.
+
+Tobias, J. A. et al. (2022). AVONET: morphological, ecological and geographical data for all birds. *Ecology Letters* 25, 581–597.
+
+Villéger, S., Mason, N. W. H. & Mouillot, D. (2008). New multidimensional functional diversity indices for a multifaceted framework in functional ecology. *Ecology* 89, 2290–2301.
+
+# Session info
+
+```{r session-info}
+sessionInfo()
+```

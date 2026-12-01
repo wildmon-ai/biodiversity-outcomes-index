@@ -1,0 +1,52 @@
+cff-version: 1.2.0
+message: "If you use this code or data, please cite the paper below."
+title: "The Biodiversity Outcomes Index: accompanying code and data"
+license: MIT
+authors:
+  - family-names: Ahumada
+    given-names: Jorge A.
+  - family-names: Andrade Núñez
+    given-names: María José
+  - family-names: Bicudo
+    given-names: Thiago
+  - family-names: Lizcano
+    given-names: Diego
+  - family-names: Ribeiro Jr
+    given-names: José
+  - family-names: Commons
+    given-names: Michael B.
+  - family-names: Tongkaemkaew
+    given-names: Uraiwan
+  - family-names: Smith
+    given-names: Luke
+  - family-names: Luther
+    given-names: David
+  - family-names: Campos-Cerqueira
+    given-names: Marconi
+preferred-citation:
+  type: article
+  title: "The Biodiversity Outcomes Index: combining complementary dimensions of biodiversity into one interpretable, decomposable metric"
+  year: 2026
+  journal: "EcoEvoRxiv"
+  notes: "Preprint. DOI pending."
+  authors:
+    - family-names: Ahumada
+      given-names: Jorge A.
+    - family-names: Andrade Núñez
+      given-names: María José
+    - family-names: Bicudo
+      given-names: Thiago
+    - family-names: Lizcano
+      given-names: Diego
+    - family-names: Ribeiro Jr
+      given-names: José
+    - family-names: Commons
+      given-names: Michael B.
+    - family-names: Tongkaemkaew
+      given-names: Uraiwan
+    - family-names: Smith
+      given-names: Luke
+    - family-names: Luther
+      given-names: David
+    - family-names: Campos-Cerqueira
+      given-names: Marconi

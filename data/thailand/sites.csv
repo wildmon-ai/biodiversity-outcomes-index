@@ -1,0 +1,78 @@
+site_name,group,region
+bkt t1 f 02879,Forest,BKT
+bkt t1 f 02931,Forest,BKT
+bkt t1 m 02742,Monoculture,BKT
+bkt t1 m 02892,Monoculture,BKT
+bkt t1 w 02751,Advanced stage,BKT
+bkt t1 w 02775,Advanced stage,BKT
+bkt t1 w 02812,Early stage,BKT
+bkt t1 w 02844,Advanced stage,BKT
+bmg t2 f 02403,Forest,BMG
+bmg t2 f 02832,Forest,BMG
+bmg t2 f 02891,Forest,BMG
+bmg t2 m 02893,Monoculture,BMG
+bmg t2 m 02998,Monoculture,BMG
+bmg t2 w 02840,Advanced stage,BMG
+bmg t2 w 02865,Advanced stage,BMG
+bmg t2 w 02942,Early stage,BMG
+nmr t2 f 02887,Forest,BMG
+nmr t2 f 02909,Forest,NMR
+nmr t2 m 02908,Monoculture,NMR
+nmr t2 m 03000,Monoculture,NMR
+nmr t2 w 02571,Early stage,NMR
+nmr t2 w 02745,Advanced stage,NMR
+nmr t2 w 02934,Early stage,NMR
+nmr t2 w 02999,Early stage,NMR
+t1 f 02908,Forest,NMR
+t1 f 02934,Forest,T1
+t1 m 02887,Monoculture,T1
+t1 m 02909,Monoculture,T1
+t1 m 02942,Monoculture,T1
+t1 m 02998,Monoculture,T1
+t1 w 02403,Advanced stage,T1
+t1 w 02571,Early stage,T1
+t1 w 02745,Advanced stage,T1
+t1 w 02832,Advanced stage,T1
+t1 w 02840,Early stage,T1
+t1 w 02865,Early stage,T1
+t1 w 02886,Early stage,T1
+t1 w 02891,Early stage,T1
+t1 w 02893,Advanced stage,T1
+t1 w 02999,Advanced stage,T1
+t1 w 03000,Advanced stage,T1
+t2 f 02740,Forest,T1
+t2 f 02742,Forest,T2
+t2 f 02811,Forest,T2
+t2 f 02932,Forest,T2
+t2 f 02945,Forest,T2
+t2 f 03017,Forest,T2
+t2 m 01839,Monoculture,T2
+t2 m 02751,Monoculture,T2
+t2 m 02812,Monoculture,T2
+t2 m 02819,Monoculture,T2
+t2 m 02857,Monoculture,T2
+t2 m 02879,Monoculture,T2
+t2 m 02890,Monoculture,T2
+t2 w 02008,Early stage,T2
+t2 w 02747,Early stage,T2
+t2 w 02749,Early stage,T2
+t2 w 02775,Advanced stage,T2
+t2 w 02844,Advanced stage,T2
+t2 w 02881,Early stage,T2
+t2 w 02892,Advanced stage,T2
+t2 w 02896,Early stage,T2
+t2 w 02931,Advanced stage,T2
+t2 w 02933,Early stage,T2
+wyt t1 f 02811,Forest,T2
+wyt t1 f 02819,Forest,WYT
+wyt t1 f 03017,Forest,WYT
+wyt t1 m 02008,Monoculture,WYT
+wyt t1 m 02740,Monoculture,WYT
+wyt t1 m 02932,Monoculture,WYT
+wyt t1 w 01839,Early stage,WYT
+wyt t1 w 02747,Early stage,WYT
+wyt t1 w 02749,Advanced stage,WYT
+wyt t1 w 02857,Advanced stage,WYT
+wyt t1 w 02881,Advanced stage,WYT
+wyt t1 w 02890,Advanced stage,WYT
+wyt t1 w 02933,Advanced stage,WYT
