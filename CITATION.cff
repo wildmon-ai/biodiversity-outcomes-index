@@ -5,24 +5,32 @@ license: MIT
 authors:
   - family-names: Ahumada
     given-names: Jorge A.
+    orcid: "https://orcid.org/0000-0003-0953-9101"
   - family-names: Andrade Núñez
     given-names: María José
+    orcid: "https://orcid.org/0000-0002-7066-0966"
   - family-names: Bicudo
     given-names: Thiago
+    orcid: "https://orcid.org/0000-0001-7868-6696"
   - family-names: Lizcano
     given-names: Diego
+    orcid: "https://orcid.org/0000-0002-9648-0576"
   - family-names: Ribeiro Jr
     given-names: José
+    orcid: "https://orcid.org/0000-0003-3438-6936"
   - family-names: Commons
     given-names: Michael B.
   - family-names: Tongkaemkaew
     given-names: Uraiwan
+    orcid: "https://orcid.org/0000-0001-9919-1318"
   - family-names: Smith
     given-names: Luke
   - family-names: Luther
     given-names: David
+    orcid: "https://orcid.org/0000-0003-3331-6186"
   - family-names: Campos-Cerqueira
     given-names: Marconi
+    orcid: "https://orcid.org/0000-0001-6561-5864"
 preferred-citation:
   type: article
   title: "The Biodiversity Outcomes Index: combining complementary dimensions of biodiversity into one interpretable, decomposable metric"
@@ -32,21 +40,29 @@ preferred-citation:
   authors:
     - family-names: Ahumada
       given-names: Jorge A.
+      orcid: "https://orcid.org/0000-0003-0953-9101"
     - family-names: Andrade Núñez
       given-names: María José
+      orcid: "https://orcid.org/0000-0002-7066-0966"
     - family-names: Bicudo
       given-names: Thiago
+      orcid: "https://orcid.org/0000-0001-7868-6696"
     - family-names: Lizcano
       given-names: Diego
+      orcid: "https://orcid.org/0000-0002-9648-0576"
     - family-names: Ribeiro Jr
       given-names: José
+      orcid: "https://orcid.org/0000-0003-3438-6936"
     - family-names: Commons
       given-names: Michael B.
     - family-names: Tongkaemkaew
       given-names: Uraiwan
+      orcid: "https://orcid.org/0000-0001-9919-1318"
     - family-names: Smith
       given-names: Luke
     - family-names: Luther
       given-names: David
+      orcid: "https://orcid.org/0000-0003-3331-6186"
     - family-names: Campos-Cerqueira
       given-names: Marconi
+      orcid: "https://orcid.org/0000-0001-6561-5864"

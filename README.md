@@ -22,6 +22,7 @@ traits.
 |---|---|
 | `analysis/01_simulation_tutorial.qmd` | Step-by-step tutorial on simulated data: occupancy models with `unmarked`, functional and structural diversity, the BOI, a site bootstrap and disaggregation (Figure 2 of the paper). |
 | `analysis/02_thailand_case_study.qmd` | The Thailand case study (Figures 3–5 and Table 1). Driven by a short **Inputs** section, so it can be run on other data. |
+| `gee/` | Google Earth Engine scripts that build the foliage height diversity map from GEDI and AlphaEarth embeddings (structural dimension; see `gee/README.md`). |
 | `R/boi_functions.R` | General functions used by the case-study notebook: reading and checking inputs, the index for each dimension type, uncertainty, log shares, group contrasts and figures. |
 | `data/thailand/` | Small input files for the case study (see `data/README.md`). |
 | `scripts/` | `install_packages.R` and `download_data.R` (posterior draws from Zenodo). |
