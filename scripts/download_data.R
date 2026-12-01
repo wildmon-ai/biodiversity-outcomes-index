@@ -5,7 +5,7 @@
 # draws the case-study notebook still runs, using a site bootstrap for all
 # uncertainty intervals.
 
-zenodo_record <- "ZENODO_RECORD_ID"   # replace with the record number once the data are published
+zenodo_record <- "24727125"   # Zenodo record number (DOI 10.5281/zenodo.24727125)
 dest <- "data/thailand/occupancy_draws.rds"
 
 if (zenodo_record == "ZENODO_RECORD_ID") stop("The Zenodo record number has not been set yet.")

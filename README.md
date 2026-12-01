@@ -73,7 +73,7 @@ notebook has worked examples.
 ## Data availability
 
 The input data, including the posterior draws of occupancy, are archived on
-Zenodo (DOI pending). Site coordinates are withheld to protect the locations of
+Zenodo (https://doi.org/10.5281/zenodo.24727125). Site coordinates are withheld to protect the locations of
 the participating farms.
 
 ## License
