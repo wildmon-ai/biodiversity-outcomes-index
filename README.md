@@ -2,7 +2,7 @@
 
 Code and data accompanying:
 
-> Ahumada, J. A., Andrade Núñez, M. J., Bicudo, T., Lizcano, D., Ribeiro Jr, J., Commons, M. B., Tongkaemkaew, U., Smith, L., Luther, D. & Campos-Cerqueira, M. (2026). The Biodiversity Outcomes Index: combining complementary dimensions of biodiversity into one interpretable, decomposable metric. *EcoEvoRxiv*, preprint.  [DOI](https://ecoevorxiv.org/repository/view/16634/)
+> Ahumada, J. A., Andrade Núñez, M. J., Bicudo, T., Lizcano, D., Ribeiro Jr, J., Commons, M. B., Tongkaemkaew, U., Smith, L., Luther, D. & Campos-Cerqueira, M. (2026). The Biodiversity Outcomes Index: combining complementary dimensions of biodiversity into one interpretable, decomposable metric. *EcoEvoRxiv*, [preprint](https://ecoevorxiv.org/repository/view/16634/).
 
 The BOI combines several dimensions of biodiversity into one number. Each
 dimension is expressed as a ratio to a reference (an earlier survey, a
